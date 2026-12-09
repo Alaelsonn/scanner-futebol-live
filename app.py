@@ -221,11 +221,16 @@ def _peso_lance(texto: str, tipo_texto: str) -> float:
     return 0.0
 
 
-def _extrair_volume_por_lances(summary: dict, home_id: str, away_id: str) -> dict:
+def _extrair_de_lances(summary: dict, home_id: str, away_id: str) -> tuple[dict, dict]:
     por_minuto = {"home": {}, "away": {}}
+    contagens = {
+        "home": {"shots": 0, "on_target": 0, "inside_box": 0, "blocked": 0, "saves": 0, "corners": 0},
+        "away": {"shots": 0, "on_target": 0, "inside_box": 0, "blocked": 0, "saves": 0, "corners": 0},
+    }
+
     lances = summary.get("plays") or summary.get("keyEvents") or []
     if not isinstance(lances, list):
-        return por_minuto
+        return por_minuto, contagens
 
     for lance in lances:
         if not isinstance(lance, dict):
@@ -234,25 +239,88 @@ def _extrair_volume_por_lances(summary: dict, home_id: str, away_id: str) -> dic
         period = int((lance.get("period") or {}).get("number") or 1)
         minuto = extrair_minuto_numerico(clock, period)
 
-        team_obj = lance.get("team") or {}
-        team_id = str(team_obj.get("id") or "")
-
-        lado = None
-        if home_id and team_id == home_id:
-            lado = "home"
-        elif away_id and team_id == away_id:
-            lado = "away"
+        team_id = str((lance.get("team") or {}).get("id") or "")
+        lado = "home" if home_id and team_id == home_id else ("away" if away_id and team_id == away_id else None)
         if not lado:
             continue
 
         texto = str(lance.get("text") or "")
         tipo_texto = str((lance.get("type") or {}).get("text") or "")
+        desc = f"{tipo_texto} {texto}".lower()
+
         peso = _peso_lance(texto, tipo_texto)
         if peso > 0:
             key_m = str(minuto)
             por_minuto[lado][key_m] = round(por_minuto[lado].get(key_m, 0.0) + peso, 2)
 
-    return por_minuto
+        if any(k in desc for k in ["shot", "attempt", "goal", "gol"]):
+            contagens[lado]["shots"] += 1
+        if any(k in desc for k in ["shot on target", "on goal", "goal", "gol"]):
+            contagens[lado]["on_target"] += 1
+        if any(k in desc for k in ["inside the box", "six-yard", "penalty area", "grande área", "pequena área"]):
+            contagens[lado]["inside_box"] += 1
+        if any(k in desc for k in ["blocked", "bloqueado"]):
+            contagens[lado]["blocked"] += 1
+        if any(k in desc for k in ["saved", "save", "defesa", "defendido"]):
+            contagens[lado]["saves"] += 1
+        if any(k in desc for k in ["corner", "escanteio"]):
+            contagens[lado]["corners"] += 1
+
+    return por_minuto, contagens
+
+
+def _pegar_estatistica(stats_map: dict, chaves: list[str], padrao: int = 0) -> int:
+    for chave in chaves:
+        if chave in stats_map and stats_map[chave] is not None:
+            return int(round(parse_float(stats_map[chave])))
+    return padrao
+
+
+def _montar_resumo_estatisticas(stats_map: dict, fallback_lances: dict) -> dict:
+    finalizacoes = _pegar_estatistica(
+        stats_map,
+        ["totalShots", "shotsTotal", "fieldGoalsAttempted"],
+        fallback_lances.get("shots", 0),
+    )
+    chutes_gol = _pegar_estatistica(
+        stats_map,
+        ["shotsOnTarget", "shotsOnGoal"],
+        fallback_lances.get("on_target", 0),
+    )
+    chutes_area = _pegar_estatistica(
+        stats_map,
+        ["shotsInsideBox", "shotsInsidePenaltyArea"],
+        fallback_lances.get("inside_box", 0),
+    )
+    chutes_bloqueados = _pegar_estatistica(
+        stats_map,
+        ["blockedShots", "shotsBlocked"],
+        fallback_lances.get("blocked", 0),
+    )
+    chutes_salvos = _pegar_estatistica(
+        stats_map,
+        ["saves", "goalieSaves", "keeperSaves"],
+        fallback_lances.get("saves", 0),
+    )
+    escanteios = _pegar_estatistica(
+        stats_map,
+        ["wonCorners", "corners"],
+        fallback_lances.get("corners", 0),
+    )
+    ataques_perigosos = _pegar_estatistica(
+        stats_map,
+        ["dangerousAttacks", "attacks"],
+        chutes_area * 2 + escanteios * 2 + chutes_gol,
+    )
+
+    return {
+        "ataques_perigosos": ataques_perigosos,
+        "finalizacoes": finalizacoes,
+        "chutes_gol": chutes_gol,
+        "chutes_area": chutes_area,
+        "chutes_bloqueados": chutes_bloqueados,
+        "chutes_salvos": chutes_salvos,
+    }
 
 
 @st.cache_data(ttl=45, show_spinner=False)
@@ -263,7 +331,7 @@ def buscar_estatisticas_partida(liga_slug: str, event_id: str, home_id: str = ""
     summary = resp.json()
 
     teams_box = summary.get("boxscore", {}).get("teams", [])
-    resultado = {"home": {}, "away": {}, "plays_minuto": {"home": {}, "away": {}}}
+    raw_stats = {"home": {}, "away": {}}
 
     for item in teams_box:
         lado = item.get("homeAway")
@@ -272,10 +340,19 @@ def buscar_estatisticas_partida(liga_slug: str, event_id: str, home_id: str = ""
         stats_map = {}
         for stat in item.get("statistics", []):
             stats_map[stat.get("name")] = parse_float(stat.get("displayValue"))
-        resultado[lado] = stats_map
+        raw_stats[lado] = stats_map
 
-    resultado["plays_minuto"] = _extrair_volume_por_lances(summary, home_id, away_id)
-    return resultado
+    plays_min, contagens_lances = _extrair_de_lances(summary, home_id, away_id)
+
+    return {
+        "home": raw_stats["home"],
+        "away": raw_stats["away"],
+        "plays_minuto": plays_min,
+        "resumo": {
+            "home": _montar_resumo_estatisticas(raw_stats["home"], contagens_lances["home"]),
+            "away": _montar_resumo_estatisticas(raw_stats["away"], contagens_lances["away"]),
+        },
+    }
 
 
 def calcular_volume_acoes(stats: dict) -> float:
@@ -332,7 +409,6 @@ def atualizar_registro_minuto(historico: dict, jogo: dict, stats: dict) -> dict:
     delta_vol_casa = max(0.0, vol_casa - prev.get("vol_casa", vol_casa))
     delta_vol_fora = max(0.0, vol_fora - prev.get("vol_fora", vol_fora))
 
-    # Se não houve delta no boxscore, usa o volume extraído dos lances por minuto
     if delta_vol_casa == 0.0 and plays_min.get("home"):
         delta_vol_casa = float(plays_min["home"].get(minuto, 0.0))
     if delta_vol_fora == 0.0 and plays_min.get("away"):
@@ -391,7 +467,6 @@ def criar_grafico_espelhado(reg_jogo: dict, minuto_atual: int, nome_casa: str, n
         ac = bool(dado.get("amarelo_casa", False))
         af = bool(dado.get("amarelo_fora", False))
 
-        # Sem evento no minuto = 0.0 (sem barra)
         y_casa.append(vc if vc > 0 else 0.0)
         cores_casa.append("#FFD600" if ac else "#2ECC71")
 
@@ -454,6 +529,34 @@ def criar_grafico_espelhado(reg_jogo: dict, minuto_atual: int, nome_casa: str, n
     return fig
 
 
+def renderizar_estatisticas_abaixo(res_home: dict, res_away: dict, nome_casa: str, nome_fora: str) -> None:
+    itens = [
+        ("ataques_perigosos", "Ataques perigosos"),
+        ("finalizacoes", "Total de finalizações"),
+        ("chutes_gol", "Total de chutes no gol"),
+        ("chutes_area", "Total de chutes dentro da área"),
+        ("chutes_bloqueados", "Total de chutes bloqueados"),
+        ("chutes_salvos", "Total de chutes salvo"),
+    ]
+
+    c_casa, c_nome, c_fora = st.columns([1.2, 2.2, 1.2])
+    with c_casa:
+        st.markdown(f"**{nome_casa}**")
+    with c_nome:
+        st.markdown("**Estatística**")
+    with c_fora:
+        st.markdown(f"**{nome_fora}**")
+
+    for chave, rotulo in itens:
+        col_a, col_b, col_c = st.columns([1.2, 2.2, 1.2])
+        with col_a:
+            st.write(res_home.get(chave, 0))
+        with col_b:
+            st.write(rotulo)
+        with col_c:
+            st.write(res_away.get(chave, 0))
+
+
 st.title("⚽ Scanner Live")
 
 col1, col2, col3 = st.columns([1.2, 1.3, 1.5])
@@ -488,7 +591,12 @@ else:
             try:
                 stats_por_jogo[j["event_id"]] = futuro.result()
             except Exception:
-                stats_por_jogo[j["event_id"]] = {"home": {}, "away": {}, "plays_minuto": {"home": {}, "away": {}}}
+                stats_por_jogo[j["event_id"]] = {
+                    "home": {},
+                    "away": {},
+                    "plays_minuto": {"home": {}, "away": {}},
+                    "resumo": {"home": {}, "away": {}},
+                }
 
     for j in jogos:
         atualizar_registro_minuto(historico, j, stats_por_jogo.get(j["event_id"], {}))
@@ -509,15 +617,16 @@ else:
         linhas_tabela = []
         for j in jogos_filtrados:
             st_j = stats_por_jogo.get(j["event_id"], {})
-            h, a = st_j.get("home", {}), st_j.get("away", {})
+            res_h = st_j.get("resumo", {}).get("home", {})
+            res_a = st_j.get("resumo", {}).get("away", {})
             linhas_tabela.append(
                 {
                     "Pressão": j["pressao"],
                     "Min": j["display_clock"],
                     "Partida": f"{j['casa']} {j['placar_casa']} x {j['placar_fora']} {j['visitante']}",
                     "Liga": j["liga_nome"],
-                    "Chutes Gol": f"{int(h.get('shotsOnTarget', 0))} - {int(a.get('shotsOnTarget', 0))}",
-                    "Escanteios": f"{int(h.get('wonCorners', 0))} - {int(a.get('wonCorners', 0))}",
+                    "Chutes Gol": f"{res_h.get('chutes_gol', 0)} - {res_a.get('chutes_gol', 0)}",
+                    "Finalizações": f"{res_h.get('finalizacoes', 0)} - {res_a.get('finalizacoes', 0)}",
                 }
             )
 
@@ -539,6 +648,14 @@ else:
             jogo_sel["visitante"],
         )
         st.plotly_chart(fig, use_container_width=True)
+
+        res_sel = stats_por_jogo.get(eid_sel, {}).get("resumo", {})
+        renderizar_estatisticas_abaixo(
+            res_sel.get("home", {}),
+            res_sel.get("away", {}),
+            jogo_sel["casa"],
+            jogo_sel["visitante"],
+        )
 
 if auto_refresh:
     time.sleep(60)
