@@ -8,6 +8,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 
 st.set_page_config(
     page_title="Scanner Live — Futebol",
@@ -554,82 +555,41 @@ def renderizar_estatisticas_abaixo(res_home: dict, res_away: dict, nome_casa: st
         pct_h = (num_h / total * 100.0) if total > 0 else 0.0
         pct_a = (num_a / total * 100.0) if total > 0 else 0.0
 
-        destaque_h = "background: rgba(46, 204, 113, 0.28); font-weight: 700;" if num_h > num_a else ""
-        destaque_a = "background: rgba(52, 152, 219, 0.28); font-weight: 700;" if num_a > num_h else ""
+        bg_h = "rgba(46, 204, 113, 0.30);" if num_h > num_a else "rgba(128, 128, 128, 0.12);"
+        fw_h = "700" if num_h > num_a else "500"
+        bg_a = "rgba(52, 152, 219, 0.30);" if num_a > num_h else "rgba(128, 128, 128, 0.12);"
+        fw_a = "700" if num_a > num_h else "500"
 
-        linha = f"""
-        <div style="
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            padding: 8px 10px;
-            margin-bottom: 6px;
-            border-radius: 6px;
-            background: rgba(128, 128, 128, 0.08);
-            font-size: 14px;
-            gap: 8px;
-        ">
-            <div style="
-                min-width: 34px;
-                padding: 2px 7px;
-                border-radius: 4px;
-                text-align: center;
-                {destaque_h}
-            ">{vh}</div>
-            <div style="
-                flex: 1;
-                text-align: center;
-                position: relative;
-                padding: 4px 6px;
-                overflow: hidden;
-                border-radius: 4px;
-            ">
-                <div style="
-                    position: absolute;
-                    left: 0;
-                    top: 0;
-                    bottom: 0;
-                    width: {pct_h:.1f}%;
-                    background: rgba(46, 204, 113, 0.16);
-                "></div>
-                <div style="
-                    position: absolute;
-                    right: 0;
-                    top: 0;
-                    bottom: 0;
-                    width: {pct_a:.1f}%;
-                    background: rgba(52, 152, 219, 0.16);
-                "></div>
-                <span style="position: relative; z-index: 1;">{rotulo}</span>
-            </div>
-            <div style="
-                min-width: 34px;
-                padding: 2px 7px;
-                border-radius: 4px;
-                text-align: center;
-                {destaque_a}
-            ">{va}</div>
-        </div>
-        """
-        linhas_html.append(linha)
+        linhas_html.append(
+            f'<div style="display:flex;align-items:center;justify-content:space-between;'
+            f'padding:7px 8px;margin-bottom:6px;border-radius:6px;'
+            f'background:rgba(128,128,128,0.08);font-family:sans-serif;font-size:13px;gap:6px;">'
+            f'<div style="min-width:30px;padding:3px 6px;border-radius:4px;text-align:center;'
+            f'background:{bg_h}font-weight:{fw_h};">{vh}</div>'
+            f'<div style="flex:1;position:relative;text-align:center;padding:4px 6px;'
+            f'border-radius:4px;overflow:hidden;">'
+            f'<div style="position:absolute;left:0;top:0;bottom:0;width:{pct_h:.1f}%;'
+            f'background:rgba(46,204,113,0.18);"></div>'
+            f'<div style="position:absolute;right:0;top:0;bottom:0;width:{pct_a:.1f}%;'
+            f'background:rgba(52,152,219,0.18);"></div>'
+            f'<span style="position:relative;z-index:1;">{rotulo}</span>'
+            f'</div>'
+            f'<div style="min-width:30px;padding:3px 6px;border-radius:4px;text-align:center;'
+            f'background:{bg_a}font-weight:{fw_a};">{va}</div>'
+            f'</div>'
+        )
 
-    cabecalho = f"""
-    <div style="
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        padding: 4px 10px 8px 10px;
-        font-size: 13px;
-        font-weight: 700;
-        opacity: 0.85;
-    ">
-        <span>{nome_casa}</span>
-        <span>Estatísticas</span>
-        <span>{nome_fora}</span>
-    </div>
-    """
+    html_final = (
+        f'<div style="font-family:sans-serif;">'
+        f'<div style="display:flex;justify-content:space-between;align-items:center;'
+        f'padding:2px 8px 8px 8px;font-size:12px;font-weight:700;">'
+        f'<span>{nome_casa}</span><span>Estatísticas</span><span>{nome_fora}</span>'
+        f'</div>'
+        + "".join(linhas_html)
+        + "</div>"
+    )
 
-    st.markdown(cabecalho + "".join(linhas_html), unsafe_allow_html=True)
+    components.html(html_final, height=295, scrolling=False)
 
 
 st.title("⚽ Scanner Live")
