@@ -3,7 +3,6 @@ import json
 import os
 import re
 import time
-from datetime import datetime
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -16,9 +15,7 @@ st.set_page_config(
     layout="wide",
 )
 
-# 65 ligas e torneios principais do mundo (slugs do endpoint de futebol da ESPN)
 PRINCIPAIS_LIGAS = {
-    # Brasil
     "bra.1": "Brasileirão Série A",
     "bra.2": "Brasileirão Série B",
     "bra.3": "Brasileirão Série C",
@@ -28,7 +25,6 @@ PRINCIPAIS_LIGAS = {
     "bra.carioca": "Campeonato Carioca",
     "bra.mineiro": "Campeonato Mineiro",
     "bra.gaucho": "Campeonato Gaúcho",
-    # América do Sul & América do Norte/Central
     "arg.1": "Liga Profesional (Argentina)",
     "arg.copa": "Copa Argentina",
     "col.1": "Primera A (Colômbia)",
@@ -44,7 +40,6 @@ PRINCIPAIS_LIGAS = {
     "crc.1": "Primera División (Costa Rica)",
     "hon.1": "Liga Nacional (Honduras)",
     "gua.1": "Liga Nacional (Guatemala)",
-    # Inglaterra & Reino Unido
     "eng.1": "Premier League",
     "eng.2": "Championship",
     "eng.3": "League One",
@@ -56,7 +51,6 @@ PRINCIPAIS_LIGAS = {
     "sco.cup": "Scottish Cup",
     "wal.1": "Cymru Premier",
     "nir.1": "NIFL Premiership",
-    # Principais da Europa
     "esp.1": "LaLiga",
     "esp.2": "LaLiga 2",
     "esp.copa_del_rey": "Copa del Rey",
@@ -84,7 +78,6 @@ PRINCIPAIS_LIGAS = {
     "pol.1": "Ekstraklasa (Polônia)",
     "cze.1": "Chance Liga (Rep. Tcheca)",
     "rus.1": "Premier League (Rússia)",
-    # Continentais & Seleções / Resto do Mundo
     "uefa.champions": "UEFA Champions League",
     "uefa.europa": "UEFA Europa League",
     "uefa.europa.conf": "UEFA Conference League",
@@ -165,8 +158,7 @@ def _buscar_uma_liga(slug: str, nome_liga: str) -> list[dict]:
 
     for event in data.get("events", []):
         status_obj = event.get("status", {})
-        state = status_obj.get("type", {}).get("state")
-        if state != "in":
+        if status_obj.get("type", {}).get("state") != "in":
             continue
 
         comp = event.get("competitions", [{}])[0]
@@ -240,6 +232,16 @@ def calcular_volume_acoes(stats: dict) -> float:
     escanteios = stats.get("wonCorners", 0.0)
     faltas_sofridas = stats.get("foulsCommitted", 0.0)
     return (chutes_gol * 3.0) + (chutes_totais * 1.5) + (escanteios * 2.0) + (faltas_sofridas * 0.3)
+
+
+def calcular_pressao_recente(reg_jogo: dict, minuto_atual: int, janela: int = 8) -> float:
+    minutos_dict = reg_jogo.get("minutos", {})
+    inicio = max(1, minuto_atual - janela + 1)
+    total = 0.0
+    for m in range(inicio, minuto_atual + 1):
+        dado = minutos_dict.get(str(m), {})
+        total += float(dado.get("vol_casa", 0.0)) + float(dado.get("vol_fora", 0.0))
+    return round(total, 1)
 
 
 def atualizar_registro_minuto(historico: dict, jogo: dict, stats: dict) -> dict:
@@ -388,22 +390,20 @@ def criar_grafico_espelhado(reg_jogo: dict, minuto_atual: int, nome_casa: str, n
     return fig
 
 
-st.title("⚽ Scanner de Futebol ao Vivo")
+st.title("⚽ Scanner Live")
 
-col_top1, col_top2 = st.columns([2, 1])
-with col_top1:
-    st.caption(
-        f"Atualização automática a cada 60s • {len(PRINCIPAIS_LIGAS)} ligas monitoradas • "
-        f"Última leitura: **{datetime.now().strftime('%H:%M:%S')}** • "
-        "🟨 Barra amarela = Chute no gol salvo naquele minuto"
-    )
-with col_top2:
-    auto_refresh = st.toggle("Atualizar a cada 1 min", value=True)
+col1, col2, col3 = st.columns([1.2, 1.3, 1.5])
+with col1:
+    auto_refresh = st.toggle("Auto 1 min", value=True)
+with col2:
+    apenas_pressao_alta = st.toggle("Pressão alta", value=False)
+with col3:
+    min_pressao = st.slider("Limite pressão", min_value=1.0, max_value=30.0, value=6.0, step=0.5)
 
 jogos = buscar_jogos_ao_vivo()
 
 if not jogos:
-    st.info(f"Nenhum jogo ao vivo nas {len(PRINCIPAIS_LIGAS)} ligas monitoradas neste momento.")
+    st.info("Sem jogos ao vivo no momento.")
 else:
     historico = carregar_historico()
 
@@ -422,64 +422,53 @@ else:
 
     for j in jogos:
         atualizar_registro_minuto(historico, j, stats_por_jogo.get(j["event_id"], {"home": {}, "away": {}}))
+        j["pressao"] = calcular_pressao_recente(historico.get(j["event_id"], {}), j["minuto_int"])
 
     salvar_historico(historico)
 
-    linhas_tabela = []
-    for j in jogos:
-        st_j = stats_por_jogo.get(j["event_id"], {"home": {}, "away": {}})
-        h, a = st_j["home"], st_j["away"]
-        linhas_tabela.append(
-            {
-                "Liga": j["liga_nome"],
-                "Min": j["display_clock"],
-                "Partida": f"{j['casa']} {j['placar_casa']} x {j['placar_fora']} {j['visitante']}",
-                "Chutes Gol": f"{int(h.get('shotsOnTarget', 0))} - {int(a.get('shotsOnTarget', 0))}",
-                "Finalizações": f"{int(h.get('totalShots', 0))} - {int(a.get('totalShots', 0))}",
-                "Defesas Goleiro": f"{int(h.get('saves', 0))} - {int(a.get('saves', 0))}",
-                "Escanteios": f"{int(h.get('wonCorners', 0))} - {int(a.get('wonCorners', 0))}",
-            }
+    if apenas_pressao_alta:
+        jogos_filtrados = [j for j in jogos if j["pressao"] >= min_pressao]
+    else:
+        jogos_filtrados = jogos
+
+    jogos_filtrados = sorted(jogos_filtrados, key=lambda x: x["pressao"], reverse=True)
+
+    if not jogos_filtrados:
+        st.info("Nenhum jogo acima do limite de pressão.")
+    else:
+        linhas_tabela = []
+        for j in jogos_filtrados:
+            st_j = stats_por_jogo.get(j["event_id"], {"home": {}, "away": {}})
+            h, a = st_j["home"], st_j["away"]
+            linhas_tabela.append(
+                {
+                    "Pressão": j["pressao"],
+                    "Min": j["display_clock"],
+                    "Partida": f"{j['casa']} {j['placar_casa']} x {j['placar_fora']} {j['visitante']}",
+                    "Liga": j["liga_nome"],
+                    "Chutes Gol": f"{int(h.get('shotsOnTarget', 0))} - {int(a.get('shotsOnTarget', 0))}",
+                    "Escanteios": f"{int(h.get('wonCorners', 0))} - {int(a.get('wonCorners', 0))}",
+                }
+            )
+
+        st.dataframe(pd.DataFrame(linhas_tabela), use_container_width=True, hide_index=True)
+
+        opcoes = {
+            f"[{j['pressao']}] [{j['display_clock']}] {j['casa']} {j['placar_casa']} x {j['placar_fora']} {j['visitante']}": j
+            for j in jogos_filtrados
+        }
+        escolha = st.selectbox("Jogo", list(opcoes.keys()), label_visibility="collapsed")
+        jogo_sel = opcoes[escolha]
+        eid_sel = jogo_sel["event_id"]
+
+        reg_atual = historico.get(eid_sel, {"minutos": {}})
+        fig = criar_grafico_espelhado(
+            reg_atual,
+            jogo_sel["minuto_int"],
+            jogo_sel["casa"],
+            jogo_sel["visitante"],
         )
-
-    st.subheader(f"Jogos ao Vivo ({len(jogos)} encontrados em {len(PRINCIPAIS_LIGAS)} ligas)")
-    st.dataframe(pd.DataFrame(linhas_tabela), use_container_width=True, hide_index=True)
-
-    opcoes = {
-        f"[{j['display_clock']}] {j['casa']} {j['placar_casa']} x {j['placar_fora']} {j['visitante']} ({j['liga_nome']})": j
-        for j in jogos
-    }
-    escolha = st.selectbox("Selecione o jogo para acompanhar o gráfico minuto a minuto:", list(opcoes.keys()))
-    jogo_sel = opcoes[escolha]
-    eid_sel = jogo_sel["event_id"]
-
-    st.markdown(
-        f"### {jogo_sel['casa']} **{jogo_sel['placar_casa']} - {jogo_sel['placar_fora']}** {jogo_sel['visitante']} "
-        f"(`{jogo_sel['display_clock']}`)"
-    )
-
-    reg_atual = historico.get(eid_sel, {"minutos": {}})
-    fig = criar_grafico_espelhado(
-        reg_atual,
-        jogo_sel["minuto_int"],
-        jogo_sel["casa"],
-        jogo_sel["visitante"],
-    )
-    st.plotly_chart(fig, use_container_width=True)
-
-    st_sel = stats_por_jogo.get(eid_sel, {"home": {}, "away": {}})
-    h_sel, a_sel = st_sel["home"], st_sel["away"]
-
-    metricas_detalhe = pd.DataFrame(
-        [
-            {"Casa": int(h_sel.get("shotsOnTarget", 0)), "Estatística": "Chutes no Gol", "Visitante": int(a_sel.get("shotsOnTarget", 0))},
-            {"Casa": int(h_sel.get("totalShots", 0)), "Estatística": "Finalizações Totais", "Visitante": int(a_sel.get("totalShots", 0))},
-            {"Casa": int(h_sel.get("saves", 0)), "Estatística": "Defesas do Goleiro", "Visitante": int(a_sel.get("saves", 0))},
-            {"Casa": int(h_sel.get("wonCorners", 0)), "Estatística": "Escanteios", "Visitante": int(a_sel.get("wonCorners", 0))},
-            {"Casa": f"{int(h_sel.get('possessionPct', 0))}%", "Estatística": "Posse de Bola", "Visitante": f"{int(a_sel.get('possessionPct', 0))}%"},
-            {"Casa": int(h_sel.get("foulsCommitted", 0)), "Estatística": "Faltas", "Visitante": int(a_sel.get("foulsCommitted", 0))},
-        ]
-    )
-    st.dataframe(metricas_detalhe, use_container_width=True, hide_index=True)
+        st.plotly_chart(fig, use_container_width=True)
 
 if auto_refresh:
     time.sleep(60)
