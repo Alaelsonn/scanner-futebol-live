@@ -10,7 +10,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 st.set_page_config(
-    page_title="Scanner Live — Futebol",
+    page_title="Scanner Live — 1º Tempo",
     page_icon="⚽",
     layout="wide",
 )
@@ -164,7 +164,6 @@ def _extrair_odds_de_item(odd_obj: dict) -> dict:
     fora_odd = None
     over25_odd = None
 
-    # Formato comum em moneyline / homeAwayOdds
     ml = odd_obj.get("moneyline") or {}
     if isinstance(ml, dict):
         casa_odd = (ml.get("home") or {}).get("close", {}).get("odds") or (ml.get("home") or {}).get("odds")
@@ -186,7 +185,6 @@ def _extrair_odds_de_item(odd_obj: dict) -> dict:
     if fora_odd is None:
         fora_odd = (odd_obj.get("awayTeamOdds") or {}).get("moneyLine") or odd_obj.get("awayOdds")
 
-    # Over 2.5
     total_val = odd_obj.get("total")
     over_val = (odd_obj.get("overOdds") if isinstance(odd_obj.get("overOdds"), (int, float, str)) else None) or (
         (odd_obj.get("overOdds") or {}).get("value") if isinstance(odd_obj.get("overOdds"), dict) else None
@@ -208,6 +206,20 @@ def _extrair_odds_de_item(odd_obj: dict) -> dict:
     }
 
 
+def _eh_primeiro_tempo(status_obj: dict, minuto_int: int) -> bool:
+    tipo = status_obj.get("type", {}) or {}
+    if tipo.get("state") != "in":
+        return False
+
+    nome_status = str(tipo.get("name") or "").upper()
+    descricao = str(tipo.get("shortDetail") or tipo.get("detail") or "").lower()
+    if "HALFTIME" in nome_status or "HT" in nome_status or "intervalo" in descricao or "half" in descricao:
+        return False
+
+    period = int(status_obj.get("period", 1) or 1)
+    return period == 1 and 1 <= minuto_int <= 50
+
+
 def _buscar_uma_liga(slug: str, nome_liga: str) -> list[dict]:
     jogos_liga = []
     url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/scoreboard"
@@ -221,7 +233,11 @@ def _buscar_uma_liga(slug: str, nome_liga: str) -> list[dict]:
 
     for event in data.get("events", []):
         status_obj = event.get("status", {})
-        if status_obj.get("type", {}).get("state") != "in":
+        display_clock = status_obj.get("displayClock", "1'")
+        period = int(status_obj.get("period", 1) or 1)
+        minuto_int = extrair_minuto_numerico(display_clock, period)
+
+        if not _eh_primeiro_tempo(status_obj, minuto_int):
             continue
 
         comp = event.get("competitions", [{}])[0]
@@ -230,10 +246,6 @@ def _buscar_uma_liga(slug: str, nome_liga: str) -> list[dict]:
         away = next((c for c in competitors if c.get("homeAway") == "away"), None)
         if not home or not away:
             continue
-
-        display_clock = status_obj.get("displayClock", "1'")
-        period = int(status_obj.get("period", 1) or 1)
-        minuto_int = extrair_minuto_numerico(display_clock, period)
 
         odds_lista = comp.get("odds") or []
         odds_parsed = _extrair_odds_de_item(odds_lista[0] if odds_lista else {})
@@ -250,7 +262,7 @@ def _buscar_uma_liga(slug: str, nome_liga: str) -> list[dict]:
                 "placar_casa": int(home.get("score", 0) or 0),
                 "placar_fora": int(away.get("score", 0) or 0),
                 "display_clock": display_clock,
-                "minuto_int": minuto_int,
+                "minuto_int": min(minuto_int, 50),
                 "odds": odds_parsed,
             }
         )
@@ -274,7 +286,6 @@ def buscar_jogos_ao_vivo() -> list[dict]:
 
 
 def _classificar_lance(texto: str, tipo_texto: str) -> tuple[float, bool, bool]:
-    """Retorna (peso_variavel, eh_gol, eh_lance_chave)."""
     desc = f"{tipo_texto} {texto}".lower()
     if any(k in desc for k in ["goal", "gol", "penalty goal", "own goal", "gol contra"]):
         return 6.5, True, True
@@ -309,9 +320,14 @@ def _extrair_de_lances(summary: dict, home_id: str, away_id: str) -> tuple[dict,
     for lance in lances:
         if not isinstance(lance, dict):
             continue
-        clock = (lance.get("clock") or {}).get("displayValue") or lance.get("displayClock") or ""
         period = int((lance.get("period") or {}).get("number") or 1)
+        if period > 1:
+            continue
+
+        clock = (lance.get("clock") or {}).get("displayValue") or lance.get("displayClock") or ""
         minuto = extrair_minuto_numerico(clock, period)
+        if minuto > 50:
+            continue
 
         team_id = str((lance.get("team") or {}).get("id") or "")
         lado = "home" if home_id and team_id == home_id else ("away" if away_id and team_id == away_id else None)
@@ -403,550 +419,4 @@ def _montar_resumo_estatisticas(stats_map: dict, fallback_lances: dict, posse_pa
         "chutes_area": chutes_area,
         "chutes_bloqueados": chutes_bloqueados,
         "chutes_salvos": chutes_salvos,
-        "posse": posse,
-    }
-
-
-@st.cache_data(ttl=45, show_spinner=False)
-def buscar_estatisticas_partida(liga_slug: str, event_id: str, home_id: str = "", away_id: str = "") -> dict:
-    url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{liga_slug}/summary?event={event_id}"
-    resp = requests.get(url, headers=HEADERS, timeout=6)
-    resp.raise_for_status()
-    summary = resp.json()
-
-    teams_box = summary.get("boxscore", {}).get("teams", [])
-    raw_stats = {"home": {}, "away": {}}
-
-    for item in teams_box:
-        lado = item.get("homeAway")
-        if lado not in ("home", "away"):
-            continue
-        stats_map = {}
-        for stat in item.get("statistics", []):
-            stats_map[stat.get("name")] = parse_float(stat.get("displayValue"))
-        raw_stats[lado] = stats_map
-
-    plays_min, contagens_lances = _extrair_de_lances(summary, home_id, away_id)
-
-    res_home = _montar_resumo_estatisticas(raw_stats["home"], contagens_lances["home"], 50)
-    res_away = _montar_resumo_estatisticas(raw_stats["away"], contagens_lances["away"], 50)
-
-    if "possessionPct" not in raw_stats["home"] and "possessionPct" not in raw_stats["away"]:
-        peso_h = res_home["ataques_perigosos"] + res_home["finalizacoes"] * 2
-        peso_a = res_away["ataques_perigosos"] + res_away["finalizacoes"] * 2
-        if peso_h + peso_a > 0:
-            res_home["posse"] = int(round(peso_h / (peso_h + peso_a) * 100))
-            res_away["posse"] = 100 - res_home["posse"]
-
-    odds_summary = None
-    pickcenter = summary.get("pickcenter") or []
-    if pickcenter and isinstance(pickcenter, list):
-        odds_summary = _extrair_odds_de_item(pickcenter[0])
-
-    return {
-        "home": raw_stats["home"],
-        "away": raw_stats["away"],
-        "plays_minuto": plays_min,
-        "odds_summary": odds_summary,
-        "resumo": {
-            "home": res_home,
-            "away": res_away,
-        },
-    }
-
-
-def calcular_volume_acoes(stats: dict) -> float:
-    chutes_gol = stats.get("shotsOnTarget", 0.0)
-    chutes_area = stats.get("shotsInsideBox", 0.0)
-    chutes_totais = stats.get("totalShots", 0.0)
-    escanteios = stats.get("wonCorners", 0.0)
-    ataques_perig = stats.get("dangerousAttacks", 0.0)
-    ataques = stats.get("attacks", 0.0)
-    return (
-        (chutes_gol * 3.8)
-        + (chutes_area * 2.2)
-        + (chutes_totais * 1.4)
-        + (escanteios * 2.3)
-        + (ataques_perig * 0.85)
-        + (ataques * 0.3)
-    )
-
-
-def calcular_pressao_recente(reg_jogo: dict, minuto_atual: int, janela: int = 8) -> float:
-    minutos_dict = reg_jogo.get("minutos", {})
-    inicio = max(1, minuto_atual - janela + 1)
-    total = 0.0
-    for m in range(inicio, minuto_atual + 1):
-        dado = minutos_dict.get(str(m), {})
-        total += float(dado.get("vol_casa", 0.0)) + float(dado.get("vol_fora", 0.0))
-    return round(total, 1)
-
-
-def atualizar_registro_minuto(historico: dict, jogo: dict, stats: dict) -> dict:
-    eid = jogo["event_id"]
-    minuto_num = jogo["minuto_int"]
-    minuto = str(minuto_num)
-
-    home_s = stats.get("home", {})
-    away_s = stats.get("away", {})
-    plays_min = stats.get("plays_minuto", {"home": {}, "away": {}})
-    resumo = stats.get("resumo", {"home": {}, "away": {}})
-
-    chutes_salvos_casa = away_s.get("saves", 0.0)
-    chutes_salvos_fora = home_s.get("saves", 0.0)
-
-    vol_casa = calcular_volume_acoes(home_s)
-    vol_fora = calcular_volume_acoes(away_s)
-
-    placar_c = int(jogo.get("placar_casa", 0))
-    placar_f = int(jogo.get("placar_fora", 0))
-
-    if eid not in historico:
-        historico[eid] = {
-            "meta": {
-                "casa": jogo["casa"],
-                "visitante": jogo["visitante"],
-                "liga": jogo["liga_nome"],
-            },
-            "last_snapshot": {
-                "vol_casa": vol_casa,
-                "vol_fora": vol_fora,
-                "salvos_casa": chutes_salvos_casa,
-                "salvos_fora": chutes_salvos_fora,
-                "placar_casa": placar_c,
-                "placar_fora": placar_f,
-                "minuto": minuto_num,
-            },
-            "minutos": {},
-        }
-
-    reg = historico[eid]
-    prev = reg["last_snapshot"]
-
-    delta_vol_casa = max(0.0, vol_casa - prev.get("vol_casa", vol_casa))
-    delta_vol_fora = max(0.0, vol_fora - prev.get("vol_fora", vol_fora))
-
-    lance_c = plays_min.get("home", {}).get(minuto, {})
-    lance_f = plays_min.get("away", {}).get(minuto, {})
-
-    if delta_vol_casa == 0.0 and lance_c:
-        delta_vol_casa = float(lance_c.get("peso", 0.0))
-    if delta_vol_fora == 0.0 and lance_f:
-        delta_vol_fora = float(lance_f.get("peso", 0.0))
-
-    posse_c = float(resumo.get("home", {}).get("posse", 50))
-    posse_f = float(resumo.get("away", {}).get("posse", 50))
-    if delta_vol_casa > 0 and posse_c - posse_f >= 12:
-        delta_vol_casa += round(min(2.2, (posse_c - 50.0) * 0.05), 2)
-    if delta_vol_fora > 0 and posse_f - posse_c >= 12:
-        delta_vol_fora += round(min(2.2, (posse_f - 50.0) * 0.05), 2)
-
-    teve_salvo_casa = (chutes_salvos_casa - prev.get("salvos_casa", chutes_salvos_casa)) >= 1.0
-    teve_salvo_fora = (chutes_salvos_fora - prev.get("salvos_fora", chutes_salvos_fora)) >= 1.0
-
-    teve_gol_casa = (placar_c > prev.get("placar_casa", placar_c)) or bool(lance_c.get("gol", False))
-    teve_gol_fora = (placar_f > prev.get("placar_fora", placar_f)) or bool(lance_f.get("gol", False))
-
-    teve_chave_casa = bool(lance_c.get("chave", False)) or teve_salvo_casa
-    teve_chave_fora = bool(lance_f.get("chave", False)) or teve_salvo_fora
-
-    minuto_existente = reg["minutos"].get(
-        minuto,
-        {
-            "vol_casa": 0.0,
-            "vol_fora": 0.0,
-            "amarelo_casa": False,
-            "amarelo_fora": False,
-            "gol_casa": False,
-            "gol_fora": False,
-            "chave_casa": False,
-            "chave_fora": False,
-        },
-    )
-
-    novo_minuto = minuto_num != prev.get("minuto", minuto_num)
-    if novo_minuto or delta_vol_casa > 0 or delta_vol_fora > 0 or teve_salvo_casa or teve_salvo_fora or teve_gol_casa or teve_gol_fora:
-        nova_vol_casa = delta_vol_casa if delta_vol_casa > 0 else minuto_existente["vol_casa"]
-        nova_vol_fora = delta_vol_fora if delta_vol_fora > 0 else minuto_existente["vol_fora"]
-    else:
-        nova_vol_casa = minuto_existente["vol_casa"]
-        nova_vol_fora = minuto_existente["vol_fora"]
-
-    amarelo_c = minuto_existente.get("amarelo_casa", False) or teve_salvo_casa
-    amarelo_f = minuto_existente.get("amarelo_fora", False) or teve_salvo_fora
-    gol_c = minuto_existente.get("gol_casa", False) or teve_gol_casa
-    gol_f = minuto_existente.get("gol_fora", False) or teve_gol_fora
-    chave_c = minuto_existente.get("chave_casa", False) or teve_chave_casa
-    chave_f = minuto_existente.get("chave_fora", False) or teve_chave_fora
-
-    if amarelo_c and nova_vol_casa < 3.2:
-        nova_vol_casa = 3.2
-    if amarelo_f and nova_vol_fora < 3.2:
-        nova_vol_fora = 3.2
-    if gol_c and nova_vol_casa < 6.5:
-        nova_vol_casa = 6.5
-    if gol_f and nova_vol_fora < 6.5:
-        nova_vol_fora = 6.5
-
-    reg["minutos"][minuto] = {
-        "vol_casa": round(nova_vol_casa, 2),
-        "vol_fora": round(nova_vol_fora, 2),
-        "amarelo_casa": amarelo_c,
-        "amarelo_fora": amarelo_f,
-        "gol_casa": gol_c,
-        "gol_fora": gol_f,
-        "chave_casa": chave_c,
-        "chave_fora": chave_f,
-    }
-
-    reg["last_snapshot"] = {
-        "vol_casa": vol_casa,
-        "vol_fora": vol_fora,
-        "salvos_casa": chutes_salvos_casa,
-        "salvos_fora": chutes_salvos_fora,
-        "placar_casa": placar_c,
-        "placar_fora": placar_f,
-        "minuto": minuto_num,
-    }
-    return reg
-
-
-def criar_grafico_espelhado(reg_jogo: dict, minuto_atual: int, nome_casa: str, nome_fora: str) -> go.Figure:
-    max_minuto = max(minuto_atual, 1)
-    eixo_x = list(range(1, max_minuto + 1))
-
-    y_casa_base = []
-    y_casa_topo = []
-    y_fora_base = []
-    y_fora_topo = []
-
-    gols_x, gols_y = [], []
-    chaves_x, chaves_y = [], []
-
-    minutos_dict = reg_jogo.get("minutos", {})
-
-    for m in eixo_x:
-        dado = minutos_dict.get(str(m), {})
-        vc = float(dado.get("vol_casa", 0.0))
-        vf = float(dado.get("vol_fora", 0.0))
-        ac = bool(dado.get("amarelo_casa", False))
-        af = bool(dado.get("amarelo_fora", False))
-
-        if vc > 0:
-            if ac:
-                y_casa_base.append(round(vc * 0.75, 2))
-                y_casa_topo.append(round(vc * 0.25, 2))
-            else:
-                y_casa_base.append(vc)
-                y_casa_topo.append(0.0)
-        else:
-            y_casa_base.append(0.0)
-            y_casa_topo.append(0.0)
-
-        if vf > 0:
-            if af:
-                y_fora_base.append(round(-vf * 0.75, 2))
-                y_fora_topo.append(round(-vf * 0.25, 2))
-            else:
-                y_fora_base.append(-vf)
-                y_fora_topo.append(0.0)
-        else:
-            y_fora_base.append(0.0)
-            y_fora_topo.append(0.0)
-
-        if dado.get("gol_casa") and vc > 0:
-            gols_x.append(m)
-            gols_y.append(vc)
-        if dado.get("gol_fora") and vf > 0:
-            gols_x.append(m)
-            gols_y.append(-vf)
-
-        if (dado.get("chave_casa") or dado.get("chave_fora")) and not (dado.get("gol_casa") or dado.get("gol_fora")):
-            chaves_x.append(m)
-            chaves_y.append(0.0)
-
-    todas_alturas = [abs(a + b) for a, b in zip(y_casa_base, y_casa_topo)] + [
-        abs(a + b) for a, b in zip(y_fora_base, y_fora_topo)
-    ]
-    maior_pico = max(todas_alturas + [6.0])
-    limite_y = maior_pico * 1.18
-
-    fig = go.Figure()
-
-    fig.add_trace(
-        go.Bar(
-            x=eixo_x,
-            y=y_casa_base,
-            name=f"{nome_casa} (Casa)",
-            marker_color="#2ECC71",
-            hoverinfo="skip",
-        )
-    )
-    fig.add_trace(
-        go.Bar(
-            x=eixo_x,
-            y=y_casa_topo,
-            showlegend=False,
-            marker_color="#FFD600",
-            hoverinfo="skip",
-        )
-    )
-
-    fig.add_trace(
-        go.Bar(
-            x=eixo_x,
-            y=y_fora_base,
-            name=f"{nome_fora} (Visitante)",
-            marker_color="#3498DB",
-            hoverinfo="skip",
-        )
-    )
-    fig.add_trace(
-        go.Bar(
-            x=eixo_x,
-            y=y_fora_topo,
-            showlegend=False,
-            marker_color="#FFD600",
-            hoverinfo="skip",
-        )
-    )
-
-    if chaves_x:
-        fig.add_trace(
-            go.Scatter(
-                x=chaves_x,
-                y=chaves_y,
-                mode="markers",
-                showlegend=False,
-                marker=dict(size=6, color="#0B132B", line=dict(width=1.4, color="#2ECC71")),
-                hoverinfo="skip",
-            )
-        )
-
-    if gols_x:
-        fig.add_trace(
-            go.Scatter(
-                x=gols_x,
-                y=gols_y,
-                mode="markers",
-                showlegend=False,
-                marker=dict(size=10, color="#FFD600", line=dict(width=1.5, color="#FFFFFF")),
-                hoverinfo="skip",
-            )
-        )
-
-    fig.add_hline(y=0, line_width=1.2, line_color="#888888")
-
-    fig.update_layout(
-        barmode="relative",
-        bargap=0.22,
-        dragmode=False,
-        clickmode="none",
-        height=290,
-        margin=dict(l=10, r=10, t=28, b=22),
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(255,255,255,0.03)",
-        showlegend=True,
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-        xaxis=dict(
-            title="Minuto da Partida",
-            tickmode="linear",
-            dtick=5,
-            range=[0.5, max(45, max_minuto + 1)],
-            fixedrange=True,
-            showgrid=True,
-            gridcolor="rgba(128,128,128,0.15)",
-        ),
-        yaxis=dict(
-            title="Visitante ⬇ | ⬆ Casa",
-            range=[-limite_y, limite_y],
-            fixedrange=True,
-            showticklabels=False,
-            zeroline=True,
-            showgrid=False,
-        ),
-    )
-    return fig
-
-
-def renderizar_barra_odds(odds: dict) -> None:
-    o_casa = odds.get("casa", "—")
-    o_emp = odds.get("empate", "—")
-    o_fora = odds.get("fora", "—")
-    o_over25 = odds.get("over25", "—")
-
-    html_odds = (
-        '<div style="display:flex;justify-content:space-between;gap:6px;'
-        'margin:4px 0 8px 0;font-family:sans-serif;font-size:12px;">'
-        f'<div style="flex:1;text-align:center;padding:5px 4px;border-radius:6px;'
-        f'background:rgba(46,204,113,0.14);">Casa <b>{o_casa}</b></div>'
-        f'<div style="flex:1;text-align:center;padding:5px 4px;border-radius:6px;'
-        f'background:rgba(128,128,128,0.12);">Empate <b>{o_emp}</b></div>'
-        f'<div style="flex:1;text-align:center;padding:5px 4px;border-radius:6px;'
-        f'background:rgba(52,152,219,0.14);">Visitante <b>{o_fora}</b></div>'
-        f'<div style="flex:1;text-align:center;padding:5px 4px;border-radius:6px;'
-        f'background:rgba(241,196,15,0.16);">O2.5 <b>{o_over25}</b></div>'
-        "</div>"
-    )
-    components.html(html_odds, height=40, scrolling=False)
-
-
-def renderizar_estatisticas_abaixo(res_home: dict, res_away: dict, nome_casa: str, nome_fora: str) -> None:
-    itens = [
-        ("posse", "Posse de bola", "%"),
-        ("ataques_perigosos", "Ataques perigosos", ""),
-        ("finalizacoes", "Total de finalizações", ""),
-        ("chutes_gol", "Total de chutes no gol", ""),
-        ("chutes_area", "Total de chutes dentro da área", ""),
-        ("chutes_bloqueados", "Total de chutes bloqueados", ""),
-        ("chutes_salvos", "Total de chutes salvo", ""),
-    ]
-
-    linhas_html = []
-    for chave, rotulo, sufixo in itens:
-        vh = res_home.get(chave, 0)
-        va = res_away.get(chave, 0)
-
-        try:
-            num_h = float(vh)
-            num_a = float(va)
-        except (TypeError, ValueError):
-            num_h, num_a = 0.0, 0.0
-
-        total = num_h + num_a
-        pct_h = (num_h / total * 100.0) if total > 0 else 0.0
-        pct_a = (num_a / total * 100.0) if total > 0 else 0.0
-
-        bg_h = "rgba(46, 204, 113, 0.30);" if num_h > num_a else "rgba(128, 128, 128, 0.12);"
-        fw_h = "700" if num_h > num_a else "500"
-        bg_a = "rgba(52, 152, 219, 0.30);" if num_a > num_h else "rgba(128, 128, 128, 0.12);"
-        fw_a = "700" if num_a > num_h else "500"
-
-        linhas_html.append(
-            f'<div style="display:flex;align-items:center;justify-content:space-between;'
-            f'padding:6px 8px;margin-bottom:5px;border-radius:6px;'
-            f'background:rgba(128,128,128,0.08);font-family:sans-serif;font-size:13px;gap:6px;">'
-            f'<div style="min-width:40px;padding:2px 6px;border-radius:4px;text-align:center;'
-            f'background:{bg_h}font-weight:{fw_h};">{vh}{sufixo}</div>'
-            f'<div style="flex:1;position:relative;text-align:center;padding:4px 6px;'
-            f'border-radius:4px;overflow:hidden;">'
-            f'<div style="position:absolute;left:0;top:0;bottom:0;width:{pct_h:.1f}%;'
-            f'background:rgba(46,204,113,0.18);"></div>'
-            f'<div style="position:absolute;right:0;top:0;bottom:0;width:{pct_a:.1f}%;'
-            f'background:rgba(52,152,219,0.18);"></div>'
-            f'<span style="position:relative;z-index:1;">{rotulo}</span>'
-            f'</div>'
-            f'<div style="min-width:40px;padding:2px 6px;border-radius:4px;text-align:center;'
-            f'background:{bg_a}font-weight:{fw_a};">{va}{sufixo}</div>'
-            f'</div>'
-        )
-
-    html_final = (
-        f'<div style="font-family:sans-serif;">'
-        f'<div style="display:flex;justify-content:space-between;align-items:center;'
-        f'padding:2px 8px 6px 8px;font-size:12px;font-weight:700;">'
-        f'<span>{nome_casa}</span><span>Estatísticas</span><span>{nome_fora}</span>'
-        f'</div>'
-        + "".join(linhas_html)
-        + "</div>"
-    )
-
-    components.html(html_final, height=325, scrolling=False)
-
-
-st.title("⚽ Scanner Live")
-
-col1, col2, col3 = st.columns([1.2, 1.3, 1.5])
-with col1:
-    auto_refresh = st.toggle("Auto 1 min", value=True)
-with col2:
-    apenas_pressao_alta = st.toggle("Pressão alta", value=False)
-with col3:
-    min_pressao = st.slider("Limite pressão", min_value=1.0, max_value=30.0, value=6.0, step=0.5)
-
-jogos = buscar_jogos_ao_vivo()
-
-if not jogos:
-    st.info("Sem jogos ao vivo no momento.")
-else:
-    historico = carregar_historico()
-
-    stats_por_jogo = {}
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        futuros_stats = {
-            pool.submit(
-                buscar_estatisticas_partida,
-                j["liga_slug"],
-                j["event_id"],
-                j.get("home_id", ""),
-                j.get("away_id", ""),
-            ): j
-            for j in jogos
-        }
-        for futuro in as_completed(futuros_stats):
-            j = futuros_stats[futuro]
-            try:
-                stats_por_jogo[j["event_id"]] = futuro.result()
-            except Exception:
-                stats_por_jogo[j["event_id"]] = {
-                    "home": {},
-                    "away": {},
-                    "plays_minuto": {"home": {}, "away": {}},
-                    "odds_summary": None,
-                    "resumo": {"home": {}, "away": {}},
-                }
-
-    for j in jogos:
-        atualizar_registro_minuto(historico, j, stats_por_jogo.get(j["event_id"], {}))
-        j["pressao"] = calcular_pressao_recente(historico.get(j["event_id"], {}), j["minuto_int"])
-
-    salvar_historico(historico)
-
-    if apenas_pressao_alta:
-        jogos_filtrados = [j for j in jogos if j["pressao"] >= min_pressao]
-    else:
-        jogos_filtrados = jogos
-
-    jogos_filtrados = sorted(jogos_filtrados, key=lambda x: x["pressao"], reverse=True)
-
-    if not jogos_filtrados:
-        st.info("Nenhum jogo acima do limite de pressão.")
-    else:
-        for j in jogos_filtrados:
-            eid = j["event_id"]
-            st_j = stats_por_jogo.get(eid, {})
-            res_sel = st_j.get("resumo", {})
-            res_h = res_sel.get("home", {})
-            res_a = res_sel.get("away", {})
-            odds_jogo = st_j.get("odds_summary") or j.get("odds") or {}
-
-            st.markdown("---")
-            st.markdown(
-                f"### [{j['pressao']}] [{j['display_clock']}] {j['casa']} {j['placar_casa']} x {j['placar_fora']} {j['visitante']} — *{j['liga_nome']}*"
-            )
-            renderizar_barra_odds(odds_jogo)
-
-            reg_atual = historico.get(eid, {"minutos": {}})
-            fig = criar_grafico_espelhado(
-                reg_atual,
-                j["minuto_int"],
-                j["casa"],
-                j["visitante"],
-            )
-            st.plotly_chart(
-                fig,
-                use_container_width=True,
-                key=f"chart_{eid}",
-                config={"staticPlot": True, "displayModeBar": False},
-            )
-
-            renderizar_estatisticas_abaixo(
-                res_h,
-                res_a,
-                j["casa"],
-                j["visitante"],
-            )
-
-if auto_refresh:
-    time.sleep(60)
-    st.rerun()
+        "
