@@ -178,7 +178,11 @@ def _extrair_odds_de_item(odd_obj: dict) -> dict:
             fora_odd = (hao.get("away") or {}).get("value") or (hao.get("away") or {}).get("odds")
 
     if empate_odd is None:
-        empate_odd = (odd_obj.get("drawOdds") or {}).get("value") or (odd_obj.get("drawOdds") or {}).get("odds") or odd_obj.get("draw")
+        empate_odd = (
+            (odd_obj.get("drawOdds") or {}).get("value")
+            or (odd_obj.get("drawOdds") or {}).get("odds")
+            or odd_obj.get("draw")
+        )
 
     if casa_odd is None:
         casa_odd = (odd_obj.get("homeTeamOdds") or {}).get("moneyLine") or odd_obj.get("homeOdds")
@@ -186,12 +190,14 @@ def _extrair_odds_de_item(odd_obj: dict) -> dict:
         fora_odd = (odd_obj.get("awayTeamOdds") or {}).get("moneyLine") or odd_obj.get("awayOdds")
 
     total_val = odd_obj.get("total")
-    over_val = (odd_obj.get("overOdds") if isinstance(odd_obj.get("overOdds"), (int, float, str)) else None) or (
-        (odd_obj.get("overOdds") or {}).get("value") if isinstance(odd_obj.get("overOdds"), dict) else None
-    ) or (
-        (odd_obj.get("totalOdds") or {}).get("over", {}).get("value")
-        if isinstance(odd_obj.get("totalOdds"), dict)
-        else None
+    over_val = (
+        (odd_obj.get("overOdds") if isinstance(odd_obj.get("overOdds"), (int, float, str)) else None)
+        or ((odd_obj.get("overOdds") or {}).get("value") if isinstance(odd_obj.get("overOdds"), dict) else None)
+        or (
+            (odd_obj.get("totalOdds") or {}).get("over", {}).get("value")
+            if isinstance(odd_obj.get("totalOdds"), dict)
+            else None
+        )
     )
     if over_val is not None and (total_val is None or abs(parse_float(total_val) - 2.5) < 0.05):
         over25_odd = over_val
@@ -581,7 +587,15 @@ def atualizar_registro_minuto(historico: dict, jogo: dict, stats: dict) -> dict:
     )
 
     novo_minuto = minuto_num != prev.get("minuto", minuto_num)
-    if novo_minuto or delta_vol_casa > 0 or delta_vol_fora > 0 or teve_salvo_casa or teve_salvo_fora or teve_gol_casa or teve_gol_fora:
+    if (
+        novo_minuto
+        or delta_vol_casa > 0
+        or delta_vol_fora > 0
+        or teve_salvo_casa
+        or teve_salvo_fora
+        or teve_gol_casa
+        or teve_gol_fora
+    ):
         nova_vol_casa = delta_vol_casa if delta_vol_casa > 0 else minuto_existente["vol_casa"]
         nova_vol_fora = delta_vol_fora if delta_vol_fora > 0 else minuto_existente["vol_fora"]
     else:
@@ -693,7 +707,7 @@ def criar_grafico_espelhado(reg_jogo: dict, minuto_atual: int, nome_casa: str, n
         go.Bar(
             x=eixo_x,
             y=y_casa_base,
-            name=f"{nome_casa} (Casa)",
+            name=nome_casa,
             marker_color="#2ECC71",
             hoverinfo="skip",
         )
@@ -712,7 +726,7 @@ def criar_grafico_espelhado(reg_jogo: dict, minuto_atual: int, nome_casa: str, n
         go.Bar(
             x=eixo_x,
             y=y_fora_base,
-            name=f"{nome_fora} (Visitante)",
+            name=nome_fora,
             marker_color="#3498DB",
             hoverinfo="skip",
         )
@@ -734,7 +748,7 @@ def criar_grafico_espelhado(reg_jogo: dict, minuto_atual: int, nome_casa: str, n
                 y=chaves_y,
                 mode="markers",
                 showlegend=False,
-                marker=dict(size=6, color="#0B132B", line=dict(width=1.4, color="#2ECC71")),
+                marker=dict(size=5, color="#0B132B", line=dict(width=1.2, color="#2ECC71")),
                 hoverinfo="skip",
             )
         )
@@ -746,35 +760,33 @@ def criar_grafico_espelhado(reg_jogo: dict, minuto_atual: int, nome_casa: str, n
                 y=gols_y,
                 mode="markers",
                 showlegend=False,
-                marker=dict(size=10, color="#FFD600", line=dict(width=1.5, color="#FFFFFF")),
+                marker=dict(size=9, color="#FFD600", line=dict(width=1.3, color="#FFFFFF")),
                 hoverinfo="skip",
             )
         )
 
-    fig.add_hline(y=0, line_width=1.2, line_color="#888888")
+    fig.add_hline(y=0, line_width=1.0, line_color="#888888")
 
     fig.update_layout(
         barmode="relative",
         bargap=0.22,
         dragmode=False,
         clickmode="none",
-        height=290,
-        margin=dict(l=10, r=10, t=28, b=22),
+        height=210,
+        margin=dict(l=4, r=4, t=22, b=18),
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(255,255,255,0.03)",
-        showlegend=True,
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        showlegend=False,
         xaxis=dict(
-            title="1º Tempo (Minuto)",
             tickmode="linear",
-            dtick=5,
+            dtick=10,
             range=[0.5, limite_ht + 0.5],
             fixedrange=True,
             showgrid=True,
             gridcolor="rgba(128,128,128,0.15)",
+            tickfont=dict(size=10),
         ),
         yaxis=dict(
-            title="Visitante ⬇ | ⬆ Casa",
             range=[-limite_y, limite_y],
             fixedrange=True,
             showticklabels=False,
@@ -792,30 +804,30 @@ def renderizar_barra_odds(odds: dict) -> None:
     o_over25 = odds.get("over25", "—")
 
     html_odds = (
-        '<div style="display:flex;justify-content:space-between;gap:6px;'
-        'margin:4px 0 8px 0;font-family:sans-serif;font-size:12px;">'
-        f'<div style="flex:1;text-align:center;padding:5px 4px;border-radius:6px;'
-        f'background:rgba(46,204,113,0.14);">Casa <b>{o_casa}</b></div>'
-        f'<div style="flex:1;text-align:center;padding:5px 4px;border-radius:6px;'
-        f'background:rgba(128,128,128,0.12);">Empate <b>{o_emp}</b></div>'
-        f'<div style="flex:1;text-align:center;padding:5px 4px;border-radius:6px;'
-        f'background:rgba(52,152,219,0.14);">Visitante <b>{o_fora}</b></div>'
-        f'<div style="flex:1;text-align:center;padding:5px 4px;border-radius:6px;'
+        '<div style="display:flex;justify-content:space-between;gap:4px;'
+        'margin:2px 0 4px 0;font-family:sans-serif;font-size:11px;">'
+        f'<div style="flex:1;text-align:center;padding:4px 2px;border-radius:5px;'
+        f'background:rgba(46,204,113,0.14);">C <b>{o_casa}</b></div>'
+        f'<div style="flex:1;text-align:center;padding:4px 2px;border-radius:5px;'
+        f'background:rgba(128,128,128,0.12);">E <b>{o_emp}</b></div>'
+        f'<div style="flex:1;text-align:center;padding:4px 2px;border-radius:5px;'
+        f'background:rgba(52,152,219,0.14);">V <b>{o_fora}</b></div>'
+        f'<div style="flex:1;text-align:center;padding:4px 2px;border-radius:5px;'
         f'background:rgba(241,196,15,0.16);">O2.5 <b>{o_over25}</b></div>'
         "</div>"
     )
-    components.html(html_odds, height=40, scrolling=False)
+    components.html(html_odds, height=34, scrolling=False)
 
 
 def renderizar_estatisticas_abaixo(res_home: dict, res_away: dict, nome_casa: str, nome_fora: str) -> None:
     itens = [
-        ("posse", "Posse de bola", "%"),
-        ("ataques_perigosos", "Ataques perigosos", ""),
-        ("finalizacoes", "Total de finalizações", ""),
-        ("chutes_gol", "Total de chutes no gol", ""),
-        ("chutes_area", "Total de chutes dentro da área", ""),
-        ("chutes_bloqueados", "Total de chutes bloqueados", ""),
-        ("chutes_salvos", "Total de chutes salvo", ""),
+        ("posse", "Posse", "%"),
+        ("ataques_perigosos", "Atq. Perig.", ""),
+        ("finalizacoes", "Finalizações", ""),
+        ("chutes_gol", "Chutes no Gol", ""),
+        ("chutes_area", "Dentro da Área", ""),
+        ("chutes_bloqueados", "Bloqueados", ""),
+        ("chutes_salvos", "Salvos", ""),
     ]
 
     linhas_html = []
@@ -840,34 +852,30 @@ def renderizar_estatisticas_abaixo(res_home: dict, res_away: dict, nome_casa: st
 
         linhas_html.append(
             f'<div style="display:flex;align-items:center;justify-content:space-between;'
-            f'padding:6px 8px;margin-bottom:5px;border-radius:6px;'
-            f'background:rgba(128,128,128,0.08);font-family:sans-serif;font-size:13px;gap:6px;">'
-            f'<div style="min-width:40px;padding:2px 6px;border-radius:4px;text-align:center;'
+            f'padding:4px 6px;margin-bottom:4px;border-radius:5px;'
+            f'background:rgba(128,128,128,0.08);font-family:sans-serif;font-size:11px;gap:4px;">'
+            f'<div style="min-width:30px;padding:2px 4px;border-radius:4px;text-align:center;'
             f'background:{bg_h}font-weight:{fw_h};">{vh}{sufixo}</div>'
-            f'<div style="flex:1;position:relative;text-align:center;padding:4px 6px;'
-            f'border-radius:4px;overflow:hidden;">'
+            f'<div style="flex:1;position:relative;text-align:center;padding:3px 4px;'
+            f'border-radius:4px;overflow:hidden;white-space:nowrap;">'
             f'<div style="position:absolute;left:0;top:0;bottom:0;width:{pct_h:.1f}%;'
             f'background:rgba(46,204,113,0.18);"></div>'
             f'<div style="position:absolute;right:0;top:0;bottom:0;width:{pct_a:.1f}%;'
             f'background:rgba(52,152,219,0.18);"></div>'
             f'<span style="position:relative;z-index:1;">{rotulo}</span>'
             f'</div>'
-            f'<div style="min-width:40px;padding:2px 6px;border-radius:4px;text-align:center;'
+            f'<div style="min-width:30px;padding:2px 4px;border-radius:4px;text-align:center;'
             f'background:{bg_a}font-weight:{fw_a};">{va}{sufixo}</div>'
             f'</div>'
         )
 
     html_final = (
-        f'<div style="font-family:sans-serif;">'
-        f'<div style="display:flex;justify-content:space-between;align-items:center;'
-        f'padding:2px 8px 6px 8px;font-size:12px;font-weight:700;">'
-        f'<span>{nome_casa}</span><span>Estatísticas (HT)</span><span>{nome_fora}</span>'
-        f'</div>'
+        '<div style="font-family:sans-serif;">'
         + "".join(linhas_html)
         + "</div>"
     )
 
-    components.html(html_final, height=325, scrolling=False)
+    components.html(html_final, height=225, scrolling=False)
 
 
 st.title("⚽ Scanner Live — 1º Tempo")
@@ -928,40 +936,49 @@ else:
     if not jogos_filtrados:
         st.info("Nenhum jogo do 1º tempo acima do limite de pressão.")
     else:
-        for j in jogos_filtrados:
-            eid = j["event_id"]
-            st_j = stats_por_jogo.get(eid, {})
-            res_sel = st_j.get("resumo", {})
-            res_h = res_sel.get("home", {})
-            res_a = res_sel.get("away", {})
-            odds_jogo = st_j.get("odds_summary") or j.get("odds") or {}
+        QTD_COLUNAS = 3
+        for i in range(0, len(jogos_filtrados), QTD_COLUNAS):
+            cols = st.columns(QTD_COLUNAS, gap="medium")
+            grupo = jogos_filtrados[i : i + QTD_COLUNAS]
 
-            st.markdown("---")
-            st.markdown(
-                f"### [{j['pressao']}] [HT {j['display_clock']}] {j['casa']} {j['placar_casa']} x {j['placar_fora']} {j['visitante']} — *{j['liga_nome']}*"
-            )
-            renderizar_barra_odds(odds_jogo)
+            for col, j in zip(cols, grupo):
+                with col:
+                    eid = j["event_id"]
+                    st_j = stats_por_jogo.get(eid, {})
+                    res_sel = st_j.get("resumo", {})
+                    res_h = res_sel.get("home", {})
+                    res_a = res_sel.get("away", {})
+                    odds_jogo = st_j.get("odds_summary") or j.get("odds") or {}
 
-            reg_atual = historico.get(eid, {"minutos": {}})
-            fig = criar_grafico_espelhado(
-                reg_atual,
-                j["minuto_int"],
-                j["casa"],
-                j["visitante"],
-            )
-            st.plotly_chart(
-                fig,
-                use_container_width=True,
-                key=f"chart_{eid}",
-                config={"staticPlot": True, "displayModeBar": False},
-            )
+                    with st.container(border=True):
+                        st.markdown(
+                            f"**[{j['pressao']}] [HT {j['display_clock']}]**  \n"
+                            f"**{j['casa']} {j['placar_casa']} x {j['placar_fora']} {j['visitante']}**  \n"
+                            f"<span style='font-size:11px;opacity:0.75;'>{j['liga_nome']}</span>",
+                            unsafe_allow_html=True,
+                        )
+                        renderizar_barra_odds(odds_jogo)
 
-            renderizar_estatisticas_abaixo(
-                res_h,
-                res_a,
-                j["casa"],
-                j["visitante"],
-            )
+                        reg_atual = historico.get(eid, {"minutos": {}})
+                        fig = criar_grafico_espelhado(
+                            reg_atual,
+                            j["minuto_int"],
+                            j["casa"],
+                            j["visitante"],
+                        )
+                        st.plotly_chart(
+                            fig,
+                            use_container_width=True,
+                            key=f"chart_{eid}",
+                            config={"staticPlot": True, "displayModeBar": False},
+                        )
+
+                        renderizar_estatisticas_abaixo(
+                            res_h,
+                            res_a,
+                            j["casa"],
+                            j["visitante"],
+                        )
 
 if auto_refresh:
     time.sleep(60)
